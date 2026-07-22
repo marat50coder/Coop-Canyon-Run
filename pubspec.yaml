@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.0.0+1
+version: 1.0.1+1
 
 environment:
   sdk: ^3.10.8
@@ -54,11 +54,15 @@ dev_dependencies:
 # so there are no empty edges on any device.
 flutter_launcher_icons:
   android: true
-  ios: false
+  ios: true
   image_path: "assets/Icon.png"
   adaptive_icon_background: "#7EC0EE"
   adaptive_icon_foreground: "assets/Icon.png"
   min_sdk_android: 21
+  # iOS icons must be opaque (no alpha). The generator will flatten the
+  # asset onto the given background color to satisfy App Store rules.
+  remove_alpha_ios: true
+  background_color_ios: "#7EC0EE"
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
