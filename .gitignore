@@ -49,3 +49,6 @@ app.*.map.json
 /_preview/
 /tool_*.py
 *.mp4
+
+# Firebase config carries an API key — keep it out of the public repo.
+ios/Runner/GoogleService-Info.plist
