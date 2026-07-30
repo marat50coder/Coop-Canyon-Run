@@ -4,19 +4,19 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'trailway/config/canyon_config.dart';
-import 'trailway/infra/device_agent.dart';
-import 'trailway/infra/gate_exchange.dart';
-import 'trailway/infra/link_probe.dart';
-import 'trailway/infra/push_relay.dart';
-import 'trailway/infra/run_vault.dart';
-import 'trailway/infra/track_signal.dart';
-import 'trailway/pages/run_launch_screen.dart';
-import 'trailway/run_gate.dart';
+import 'ridgeway/config/ridge_config.dart';
+import 'ridgeway/infra/attrib_sensor.dart';
+import 'ridgeway/infra/gate_post.dart';
+import 'ridgeway/infra/local_coffer.dart';
+import 'ridgeway/infra/net_pulse.dart';
+import 'ridgeway/infra/notif_beacon.dart';
+import 'ridgeway/infra/wire_agent.dart';
+import 'ridgeway/pages/ignition_screen.dart';
+import 'ridgeway/path_warden.dart';
 import 'ui/theme.dart';
 
 /// Entrypoint. Warms up the gray-flow services, initialises Firebase (guarded)
-/// and mounts the launch screen, which routes organic users to the game and
+/// and mounts the ignition screen, which routes organic users to the game and
 /// attributed users to the WebView portal. The white-part game initialises its
 /// own storage/audio/assets inside its [SplashScreen] on the organic path.
 Future<void> main() async {
@@ -36,31 +36,31 @@ Future<void> main() async {
     );
   };
 
-  final vault = RunVault();
-  final agent = DeviceAgent();
+  final coffer = LocalCoffer();
+  final agent = WireAgent();
   await Future.wait<void>(<Future<void>>[
-    vault.initialize(),
+    coffer.initialize(),
     agent.prepare(),
   ]);
 
   assert(() {
     debugPrint(
-      '[CCR.BOOT] credentialsReady=${CanyonConfig.grayCredentialsReady} '
-      'endpoint=${CanyonConfig.endpoint} '
-      'afKeyLen=${CanyonConfig.appsFlyerKey.length} '
-      'fbNum=${CanyonConfig.firebaseProjectNumber}',
+      '[CRUN.BOOT] credentialsReady=${RidgeConfig.grayCredentialsReady} '
+      'endpoint=${RidgeConfig.endpoint} '
+      'afKeyLen=${RidgeConfig.appsFlyerKey.length} '
+      'fbNum=${RidgeConfig.firebaseProjectNumber}',
     );
     return true;
   }());
 
   var productionServicesReady = false;
-  if (CanyonConfig.grayCredentialsReady) {
+  if (RidgeConfig.grayCredentialsReady) {
     try {
       await Firebase.initializeApp();
       productionServicesReady = true;
     } catch (error) {
       assert(() {
-        debugPrint('[CCR.BOOT] Firebase.initializeApp failed: $error');
+        debugPrint('[CRUN.BOOT] Firebase.initializeApp failed: $error');
         return true;
       }());
     }
@@ -74,26 +74,26 @@ Future<void> main() async {
       } catch (error) {
         // App Check must never block FCM / gray routing.
         assert(() {
-          debugPrint('[CCR.BOOT] AppCheck skipped: $error');
+          debugPrint('[CRUN.BOOT] AppCheck skipped: $error');
           return true;
         }());
       }
     }
   }
 
-  final probe = LinkProbe();
+  final pulse = NetPulse();
   // Attribution + config POST must run even if Firebase failed to init;
   // only push/FCM needs productionServicesReady.
-  final push = PushRelay(vault, enabled: productionServicesReady);
-  final track = TrackSignal(agent);
-  final gate = RunGate(
-    vault: vault,
-    probe: probe,
-    track: track,
-    exchange: GateExchange(agent, vault),
-    push: push,
+  final beacon = NotifBeacon(coffer, enabled: productionServicesReady);
+  final sensor = AttribSensor(agent);
+  final warden = PathWarden(
+    coffer: coffer,
+    pulse: pulse,
+    sensor: sensor,
+    post: GatePost(agent, coffer),
+    beacon: beacon,
     agent: agent,
-    runtimeEnabled: CanyonConfig.grayCredentialsReady,
+    runtimeEnabled: RidgeConfig.grayCredentialsReady,
   );
 
   // Immersive full-screen; all orientations allowed for the launch screen.
@@ -105,13 +105,13 @@ Future<void> main() async {
     DeviceOrientation.landscapeRight,
   ]);
 
-  runApp(CoopCanyonApp(gate: gate));
+  runApp(CoopCanyonApp(warden: warden));
 }
 
 class CoopCanyonApp extends StatelessWidget {
-  const CoopCanyonApp({super.key, this.gate});
+  const CoopCanyonApp({super.key, this.warden});
 
-  final RunGate? gate;
+  final PathWarden? warden;
 
   @override
   Widget build(BuildContext context) {
@@ -124,7 +124,7 @@ class CoopCanyonApp extends StatelessWidget {
         scaffoldBackgroundColor: AppColors.sky,
         fontFamily: 'Roboto',
       ),
-      home: RunLaunchScreen(gate: gate),
+      home: IgnitionScreen(warden: warden),
     );
   }
 }

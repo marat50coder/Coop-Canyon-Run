@@ -4,145 +4,147 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../screens/splash_screen.dart';
-import '../core/run_models.dart';
-import '../run_gate.dart';
-import 'no_link_page.dart';
-import 'push_prompt.dart';
-import 'web_shell.dart';
+import '../core/route_models.dart';
+import '../path_warden.dart';
+import 'notif_pitch.dart';
+import 'offline_pane.dart';
+import 'portal_view.dart';
 
-/// Gray-flow launch screen: shows the loading art while [RunGate.decide] runs
-/// the attribution → config pipeline, then routes to the WebView portal (gray)
-/// or hands off to the native game splash (organic / gate disabled).
+/// Gray-flow launch screen: shows the loading art while [PathWarden.decide]
+/// runs the attribution → config pipeline, then routes to the WebView portal
+/// (gray) or hands off to the native game splash (organic / gate disabled).
 ///
 /// This IS the gray splash — the white game has its own [SplashScreen] that
 /// preloads game assets, so the organic path forwards straight to it.
-class RunLaunchScreen extends StatefulWidget {
-  const RunLaunchScreen({super.key, this.gate});
+class IgnitionScreen extends StatefulWidget {
+  const IgnitionScreen({super.key, this.warden});
 
-  final RunGate? gate;
+  final PathWarden? warden;
 
   @override
-  State<RunLaunchScreen> createState() => _RunLaunchScreenState();
+  State<IgnitionScreen> createState() => _IgnitionScreenState();
 }
 
-class _RunLaunchScreenState extends State<RunLaunchScreen> {
-  double _gateProgress = 0;
-  TrailTarget? _target;
-  bool _started = false;
-  bool _navigating = false;
-  late final DateTime _startTime;
-  Timer? _hardDeadline;
+class _IgnitionScreenState extends State<IgnitionScreen> {
   static const Duration _minSplash = Duration(milliseconds: 1400);
+  static const Duration _watchdog = Duration(seconds: 8);
+
+  double _progress = 0;
+  RouteChoice? _choice;
+  bool _resolveStarted = false;
+  bool _routing = false;
+  late final DateTime _startedAt;
+  Timer? _deadline;
 
   @override
   void initState() {
     super.initState();
-    _startTime = DateTime.now();
+    _startedAt = DateTime.now();
     SystemChrome.setPreferredOrientations(const <DeviceOrientation>[
       DeviceOrientation.portraitUp,
       DeviceOrientation.landscapeLeft,
       DeviceOrientation.landscapeRight,
     ]);
     // Safety net: navigate even if something hangs.
-    _hardDeadline = Timer(const Duration(seconds: 8), () {
-      if (mounted && !_navigating) _maybeNavigate();
+    _deadline = Timer(_watchdog, () {
+      if (mounted && !_routing) _maybeNavigate();
     });
   }
 
   @override
   void dispose() {
-    _hardDeadline?.cancel();
+    _deadline?.cancel();
     super.dispose();
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (!_started) {
-      _started = true;
+    if (!_resolveStarted) {
+      _resolveStarted = true;
       _resolve();
     }
   }
 
   Future<void> _resolve() async {
-    final gate = widget.gate;
-    if (gate == null) {
-      _target = const LocalTarget();
-      _gateProgress = 1;
+    final warden = widget.warden;
+    if (warden == null) {
+      _choice = const NativeChoice();
+      _progress = 1;
       _maybeNavigate();
       return;
     }
     try {
-      _target = await gate.decide(
+      _choice = await warden.decide(
         onProgress: (value) {
-          if (mounted) setState(() => _gateProgress = value.clamp(0.0, 1.0));
+          if (mounted) setState(() => _progress = value.clamp(0.0, 1.0));
         },
       );
     } catch (_) {
-      _target = const LocalTarget();
+      _choice = const NativeChoice();
     }
-    if (mounted) setState(() => _gateProgress = 1);
-    _hardDeadline?.cancel();
+    if (mounted) setState(() => _progress = 1);
+    _deadline?.cancel();
     _maybeNavigate();
   }
 
   Future<void> _maybeNavigate() async {
-    if (_navigating || _target == null) return;
-    final elapsed = DateTime.now().difference(_startTime);
+    if (_routing || _choice == null) return;
+    final elapsed = DateTime.now().difference(_startedAt);
     if (elapsed < _minSplash) {
       await Future<void>.delayed(_minSplash - elapsed);
     }
-    if (!mounted || _navigating) return;
-    _navigating = true;
+    if (!mounted || _routing) return;
+    _routing = true;
     SystemChrome.setPreferredOrientations(
       const <DeviceOrientation>[DeviceOrientation.portraitUp],
     );
     await Future<void>.delayed(const Duration(milliseconds: 60));
     if (!mounted) return;
-    await _openTarget(_target!);
+    await _open(_choice!);
   }
 
-  Future<void> _openTarget(TrailTarget target) async {
-    final gate = widget.gate;
+  Future<void> _open(RouteChoice choice) async {
+    final warden = widget.warden;
 
     // Organic / gate disabled → hand off to the native game splash.
-    if (target is LocalTarget || gate == null) {
+    if (choice is NativeChoice || warden == null) {
       Navigator.of(context).pushReplacement(
         MaterialPageRoute<void>(builder: (_) => const SplashScreen()),
       );
       return;
     }
 
-    if (target is OfflineTarget) {
+    if (choice is OfflineChoice) {
       Navigator.of(context).pushReplacement(
         MaterialPageRoute<void>(
-          builder: (_) => NoLinkPage(
-            probe: gate.probe,
-            retryBuilder: (_) => RunLaunchScreen(gate: gate),
+          builder: (_) => OfflinePane(
+            pulse: warden.pulse,
+            retryBuilder: (_) => IgnitionScreen(warden: warden),
           ),
         ),
       );
       return;
     }
 
-    if (target is RemoteTarget) {
-      Widget portalBuilder(BuildContext _) => WebShell(
-        url: target.url,
-        coldLaunch: target.coldLaunch,
-        vault: gate.vault,
-        probe: gate.probe,
-        push: gate.push,
-        agent: gate.agent,
-      );
+    if (choice is PortalChoice) {
+      Widget portalBuilder(BuildContext _) => PortalView(
+            url: choice.url,
+            coldLaunch: choice.coldLaunch,
+            coffer: warden.coffer,
+            pulse: warden.pulse,
+            beacon: warden.beacon,
+            agent: warden.agent,
+          );
 
-      if (gate.vault.shouldShowPushInvite &&
-          await gate.push.canOfferPermission()) {
+      if (warden.coffer.shouldShowPushInvite &&
+          await warden.beacon.canOfferPermission()) {
         if (!mounted) return;
         Navigator.of(context).pushReplacement(
           MaterialPageRoute<void>(
-            builder: (_) => PushPrompt(
-              vault: gate.vault,
-              push: gate.push,
+            builder: (_) => NotifPitch(
+              coffer: warden.coffer,
+              beacon: warden.beacon,
               nextBuilder: portalBuilder,
             ),
           ),
@@ -159,11 +161,14 @@ class _RunLaunchScreenState extends State<RunLaunchScreen> {
   @override
   Widget build(BuildContext context) {
     final orientation = MediaQuery.of(context).orientation;
-    final isLandscape = orientation == Orientation.landscape;
-    final asset = isLandscape
+    final landscape = orientation == Orientation.landscape;
+    final asset = landscape
         ? 'assets/Horizontal_Loading_Screen.webp'
         : 'assets/Vertical_Loading_Screen.webp';
     final screenW = MediaQuery.of(context).size.width;
+    final barWidth = landscape ? screenW * 0.42 : screenW * 0.74;
+    final barPadBottom = landscape ? 18.0 : 56.0;
+    final clamped = _progress.clamp(0.0, 1.0);
 
     return Scaffold(
       backgroundColor: const Color(0xFF7EC0EE),
@@ -182,11 +187,8 @@ class _RunLaunchScreenState extends State<RunLaunchScreen> {
             alignment: Alignment.bottomCenter,
             child: SafeArea(
               child: Padding(
-                padding: EdgeInsets.only(bottom: isLandscape ? 18 : 56),
-                child: _LaunchBar(
-                  progress: _progress,
-                  width: isLandscape ? screenW * 0.42 : screenW * 0.74,
-                ),
+                padding: EdgeInsets.only(bottom: barPadBottom),
+                child: _IgnitionBar(progress: clamped, width: barWidth),
               ),
             ),
           ),
@@ -194,12 +196,10 @@ class _RunLaunchScreenState extends State<RunLaunchScreen> {
       ),
     );
   }
-
-  double get _progress => _gateProgress.clamp(0.0, 1.0);
 }
 
-class _LaunchBar extends StatelessWidget {
-  const _LaunchBar({required this.progress, required this.width});
+class _IgnitionBar extends StatelessWidget {
+  const _IgnitionBar({required this.progress, required this.width});
 
   final double progress;
   final double width;
@@ -233,7 +233,7 @@ class _LaunchBar extends StatelessWidget {
                 child: TweenAnimationBuilder<double>(
                   duration: const Duration(milliseconds: 350),
                   curve: Curves.easeOut,
-                  tween: Tween<double>(begin: 0, end: progress.clamp(0.0, 1.0)),
+                  tween: Tween<double>(begin: 0, end: progress),
                   builder: (context, value, _) {
                     return FractionallySizedBox(
                       widthFactor: value <= 0 ? 0.001 : value,

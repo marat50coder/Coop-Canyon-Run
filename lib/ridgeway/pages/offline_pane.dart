@@ -1,27 +1,27 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../infra/link_probe.dart';
+import '../infra/net_pulse.dart';
 
 /// No-connection screen. Retry re-runs the whole pipeline by pushing a fresh
 /// [retryBuilder] widget using THIS page's own (mounted) context — never a
 /// captured parent context, which would be defunct after pushReplacement.
-class NoLinkPage extends StatefulWidget {
-  const NoLinkPage({
+class OfflinePane extends StatefulWidget {
+  const OfflinePane({
     super.key,
-    required this.probe,
+    required this.pulse,
     required this.retryBuilder,
   });
 
-  final LinkProbe probe;
+  final NetPulse pulse;
   final WidgetBuilder retryBuilder;
 
   @override
-  State<NoLinkPage> createState() => _NoLinkPageState();
+  State<OfflinePane> createState() => _OfflinePaneState();
 }
 
-class _NoLinkPageState extends State<NoLinkPage> {
-  bool _checking = false;
+class _OfflinePaneState extends State<OfflinePane> {
+  bool _busy = false;
   bool _stillOffline = false;
 
   @override
@@ -38,15 +38,15 @@ class _NoLinkPageState extends State<NoLinkPage> {
   }
 
   Future<void> _retry() async {
-    if (_checking) return;
+    if (_busy) return;
     HapticFeedback.lightImpact();
     setState(() {
-      _checking = true;
+      _busy = true;
       _stillOffline = false;
     });
-    bool online = false;
+    var online = false;
     try {
-      online = await widget.probe.canReachNetwork();
+      online = await widget.pulse.canReachNetwork();
     } catch (_) {
       online = false;
     }
@@ -58,7 +58,7 @@ class _NoLinkPageState extends State<NoLinkPage> {
       return;
     }
     setState(() {
-      _checking = false;
+      _busy = false;
       _stillOffline = true;
     });
   }
@@ -67,38 +67,34 @@ class _NoLinkPageState extends State<NoLinkPage> {
   Widget build(BuildContext context) {
     final media = MediaQuery.of(context);
     final landscape = media.orientation == Orientation.landscape;
-    final background = landscape
+    final backdrop = landscape
         ? 'assets/Horizontal_Nowifi_Screen.webp'
         : 'assets/Vertical_Nowifi_Screen.webp';
-    final width = landscape
+    final btnWidth = landscape
         ? (media.size.width * 0.40).clamp(300.0, 520.0)
         : (media.size.width * 0.66).clamp(260.0, 420.0);
-    final height = landscape ? 70.0 : 74.0;
+    final btnHeight = landscape ? 70.0 : 74.0;
     // Landscape: no SafeArea, buttons centred horizontally (avoids the notch
     // offset that would shift the horizontal centre). Portrait: keep a little
     // room above the home indicator.
-    final align = landscape ? const Alignment(0, 0.82) : const Alignment(0, 0.80);
+    final anchor = landscape ? const Alignment(0, 0.82) : const Alignment(0, 0.80);
 
     return Scaffold(
       backgroundColor: Colors.black,
       body: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          Image.asset(
-            background,
-            fit: BoxFit.cover,
-            filterQuality: FilterQuality.high,
-          ),
+          Image.asset(backdrop, fit: BoxFit.cover, filterQuality: FilterQuality.high),
           Align(
-            alignment: align,
+            alignment: anchor,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.center,
               children: <Widget>[
-                _RetryButton(
-                  width: width,
-                  height: height,
-                  busy: _checking,
+                _RetryPill(
+                  width: btnWidth,
+                  height: btnHeight,
+                  busy: _busy,
                   onTap: _retry,
                 ),
                 AnimatedSize(
@@ -129,8 +125,8 @@ class _NoLinkPageState extends State<NoLinkPage> {
   }
 }
 
-class _RetryButton extends StatelessWidget {
-  const _RetryButton({
+class _RetryPill extends StatelessWidget {
+  const _RetryPill({
     required this.width,
     required this.height,
     required this.busy,

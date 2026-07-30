@@ -8,40 +8,40 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_wkwebview/webview_flutter_wkwebview.dart';
 
-import '../infra/device_agent.dart';
-import '../infra/link_probe.dart';
-import '../infra/push_relay.dart';
-import '../infra/run_vault.dart';
-import 'no_link_page.dart';
+import '../infra/local_coffer.dart';
+import '../infra/net_pulse.dart';
+import '../infra/notif_beacon.dart';
+import '../infra/wire_agent.dart';
+import 'offline_pane.dart';
 
-/// Full-screen WebView shell for the gray offer. Handles safe-area insets,
-/// zoom lock, tap polish, keyboard lift, inline media, rotation reflow,
-/// cold-start viewport settling, offline detection and back navigation.
-class WebShell extends StatefulWidget {
-  const WebShell({
+/// Full-screen WebView shell for the gray offer. Owns safe-area insets, zoom
+/// lock, tap polish, keyboard lift, inline media, rotation reflow, cold-start
+/// viewport settling, offline detection and back navigation.
+class PortalView extends StatefulWidget {
+  const PortalView({
     super.key,
     required this.url,
-    required this.vault,
-    required this.probe,
-    required this.push,
+    required this.coffer,
+    required this.pulse,
+    required this.beacon,
     required this.agent,
     this.coldLaunch = false,
   });
 
   final String url;
-  final RunVault vault;
-  final LinkProbe probe;
-  final PushRelay push;
-  final DeviceAgent agent;
+  final LocalCoffer coffer;
+  final NetPulse pulse;
+  final NotifBeacon beacon;
+  final WireAgent agent;
   final bool coldLaunch;
 
   @override
-  State<WebShell> createState() => _WebShellState();
+  State<PortalView> createState() => _PortalViewState();
 }
 
-class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
+class _PortalViewState extends State<PortalView> with WidgetsBindingObserver {
   late final WebViewController _controller;
-  StreamSubscription<List<ConnectivityResult>>? _networkSubscription;
+  StreamSubscription<List<ConnectivityResult>>? _linkSub;
   bool _viewportReady = false;
   bool _coldReloadIssued = false;
   bool _offlineShown = false;
@@ -62,39 +62,43 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
       DeviceOrientation.landscapeRight,
     ]);
 
-    final params = Platform.isIOS
+    final creationParams = Platform.isIOS
         ? WebKitWebViewControllerCreationParams(
             allowsInlineMediaPlayback: true,
             mediaTypesRequiringUserAction: const <PlaybackMediaTypes>{},
           )
         : const PlatformWebViewControllerCreationParams();
-    _controller =
-        WebViewController.fromPlatformCreationParams(
-            params,
-            onPermissionRequest: (request) => request.grant(),
-          )
-          ..setJavaScriptMode(JavaScriptMode.unrestricted)
-          ..setBackgroundColor(Colors.black)
-          ..setUserAgent(widget.agent.userAgent)
-          ..enableZoom(false)
-          ..setNavigationDelegate(_navigation());
-    if (_controller.platform is WebKitWebViewController) {
-      (_controller.platform as WebKitWebViewController)
-          .setAllowsBackForwardNavigationGestures(true);
+    _controller = WebViewController.fromPlatformCreationParams(
+      creationParams,
+      onPermissionRequest: (request) => request.grant(),
+    )
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setBackgroundColor(Colors.black)
+      ..setUserAgent(widget.agent.userAgent)
+      ..enableZoom(false)
+      ..setNavigationDelegate(_makeDelegate());
+    final platform = _controller.platform;
+    if (platform is WebKitWebViewController) {
+      platform.setAllowsBackForwardNavigationGestures(true);
     }
 
-    widget.push.onDestination = (url) {
+    widget.beacon.onDestination = (url) {
       final uri = Uri.tryParse(url);
       if (mounted && uri != null && uri.hasScheme) {
         _controller.loadRequest(uri);
       }
     };
-    _networkSubscription = widget.probe.changes.listen((states) {
-      if (states.every((state) => state == ConnectivityResult.none)) {
-        // Definitely offline — show it immediately, no DNS probe (a probe
-        // hangs for seconds and lets the WebView render its own error page).
-        _goOffline();
+    _linkSub = widget.pulse.changes.listen((states) {
+      var offline = true;
+      for (final s in states) {
+        if (s != ConnectivityResult.none) {
+          offline = false;
+          break;
+        }
       }
+      // Definitely offline — show it immediately, no DNS probe (a probe hangs
+      // for seconds and lets the WebView render its own error page).
+      if (offline) _goOffline();
     });
 
     if (widget.coldLaunch) {
@@ -114,7 +118,7 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
     _enterImmersive();
     // Let immersive mode settle in the phone's ACTUAL orientation before the
     // WebView mounts, so WKWebView measures the correct viewport. We do NOT
-    // force a landscape nudge (that made a cold-start link open sideways then
+    // force a landscape nudge (that made cold-start links open sideways then
     // flip). Any residual stretch is corrected post-load by the resize + one
     // reload, in the current orientation.
     await Future<void>.delayed(const Duration(milliseconds: 280));
@@ -129,15 +133,16 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
     setState(() {});
     final view = View.of(context);
     final size = view.physicalSize;
-    final rotated = _lastMetricsSize != null &&
-        ((_lastMetricsSize!.width < _lastMetricsSize!.height) !=
-            (size.width < size.height));
+    final wasPortrait = _lastMetricsSize == null
+        ? null
+        : _lastMetricsSize!.width < _lastMetricsSize!.height;
+    final isPortrait = size.width < size.height;
     _lastMetricsSize = size;
-    if (!rotated) return;
+    if (wasPortrait == null || wasPortrait == isPortrait) return;
     _enterImmersive();
+    _metricsDebounce?.cancel();
     // WKWebView keeps the pre-rotation viewport width for a few hundred ms,
     // so poke resize/orientationchange several times as the frame settles.
-    _metricsDebounce?.cancel();
     _pokeReflow(const <int>[40, 160, 320, 560, 850]);
   }
 
@@ -145,12 +150,14 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
     for (final ms in delaysMs) {
       Timer(Duration(milliseconds: ms), () {
         if (!mounted) return;
-        _controller.runJavaScript(
-          'window.dispatchEvent(new Event("orientationchange"));'
-          'window.dispatchEvent(new Event("resize"));'
-          'if(window.visualViewport)'
-          '  window.visualViewport.dispatchEvent(new Event("resize"));',
-        ).catchError((_) {});
+        _controller
+            .runJavaScript(
+              'window.dispatchEvent(new Event("orientationchange"));'
+              'window.dispatchEvent(new Event("resize"));'
+              'if(window.visualViewport)'
+              '  window.visualViewport.dispatchEvent(new Event("resize"));',
+            )
+            .catchError((_) {});
       });
     }
     _metricsDebounce = Timer(const Duration(milliseconds: 320), () {
@@ -169,14 +176,14 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
   }
 
   Future<void> _consumePending() async {
-    final value = await widget.vault.consumePushUrl();
+    final value = await widget.coffer.consumePushUrl();
     final uri = value == null ? null : Uri.tryParse(value);
     if (mounted && uri != null && uri.hasScheme) {
       await _controller.loadRequest(uri);
     }
   }
 
-  NavigationDelegate _navigation() {
+  NavigationDelegate _makeDelegate() {
     return NavigationDelegate(
       onPageStarted: (url) {
         _lastMainUrl = url;
@@ -204,7 +211,7 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
         });
       },
       onWebResourceError: (error) {
-        // -999 = cancelled (a new navigation superseded this one).
+        // -999 = cancelled (a newer navigation superseded this one).
         if (error.errorCode == -999) return;
         // WKWebView sometimes reports isForMainFrame as null for the main
         // navigation — treat null as main-frame so a real load failure is
@@ -225,8 +232,8 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
       onNavigationRequest: (request) {
         final uri = Uri.tryParse(request.url);
         if (uri == null) return NavigationDecision.prevent;
-        if (<String>{'http', 'https', 'about', 'data', 'blob'}
-            .contains(uri.scheme)) {
+        const supported = <String>{'http', 'https', 'about', 'data', 'blob'};
+        if (supported.contains(uri.scheme)) {
           if (request.isMainFrame) _lastMainUrl = request.url;
           return NavigationDecision.navigate;
         }
@@ -240,9 +247,9 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
   /// errors, which can be transient) before routing to the offline screen.
   Future<void> _showOfflineAfterProbe() async {
     if (_offlineShown) return;
-    bool online = true;
+    var online = true;
     try {
-      online = await widget.probe.canReachNetwork();
+      online = await widget.pulse.canReachNetwork();
     } catch (_) {
       online = false;
     }
@@ -264,13 +271,13 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
     if (!mounted) return;
     Navigator.of(context).pushReplacement(
       MaterialPageRoute<void>(
-        builder: (_) => NoLinkPage(
-          probe: widget.probe,
-          retryBuilder: (_) => WebShell(
+        builder: (_) => OfflinePane(
+          pulse: widget.pulse,
+          retryBuilder: (_) => PortalView(
             url: current,
-            vault: widget.vault,
-            probe: widget.probe,
-            push: widget.push,
+            coffer: widget.coffer,
+            pulse: widget.pulse,
+            beacon: widget.beacon,
             agent: widget.agent,
           ),
         ),
@@ -282,125 +289,139 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
 
   void _applyInsetGuard() {
     _controller.runJavaScript(r'''
-(() => {
-  const win = window;
-  if (win.__ccrInsetKeeper) return;
-  win.__ccrInsetKeeper = true;
-  const tag = 'ccr-inset-sheet';
-  const css = [
+(function(){
+  var w = window;
+  if (w.__crunViewGuard) return;
+  w.__crunViewGuard = true;
+  var sheetId = 'crun-view-sheet';
+  var cssParts = [
     ':root{',
-    '--safe-area-inset-top:0px!important;',
-    '--safe-area-inset-right:0px!important;',
-    '--safe-area-inset-bottom:0px!important;',
-    '--safe-area-inset-left:0px!important;',
-    '--sat:0px!important;--sar:0px!important;',
-    '--sab:0px!important;--sal:0px!important;',
-    '--safe-top:0px!important;--safe-right:0px!important;',
-    '--safe-bottom:0px!important;--safe-left:0px!important;',
+      '--safe-area-inset-top:0px!important;',
+      '--safe-area-inset-right:0px!important;',
+      '--safe-area-inset-bottom:0px!important;',
+      '--safe-area-inset-left:0px!important;',
+      '--sat:0px!important;--sar:0px!important;',
+      '--sab:0px!important;--sal:0px!important;',
+      '--safe-top:0px!important;--safe-right:0px!important;',
+      '--safe-bottom:0px!important;--safe-left:0px!important;',
     '}',
     // Lock document edges: no rubber-band overscroll revealing the black
     // scaffold. Never touches the site's own horizontal padding.
     'html,body{overscroll-behavior:none!important;',
     'overscroll-behavior-y:none!important;}'
-  ].join('');
-  const kbOpen = () => {
-    const vv = win.visualViewport;
-    return !!vv && vv.height < win.innerHeight * 0.75;
-  };
-  const apply = () => {
+  ];
+  var cssBody = cssParts.join('');
+  function kbOpen(){
+    var vv = w.visualViewport;
+    return !!vv && vv.height < w.innerHeight * 0.75;
+  }
+  function apply(){
     if (kbOpen()) return;
-    const host = document.head || document.documentElement;
+    var host = document.head || document.documentElement;
     if (!host) return;
-    let meta = document.querySelector('meta[name="viewport"]');
+    var meta = document.querySelector('meta[name="viewport"]');
     if (!meta) {
       meta = document.createElement('meta');
       meta.name = 'viewport';
       meta.content = 'width=device-width, initial-scale=1, viewport-fit=contain';
       host.appendChild(meta);
     } else {
-      const clean = (meta.content || '')
+      var stripped = (meta.content || '')
         .replace(/,?\s*viewport-fit\s*=\s*\w+/ig, '').trim();
-      meta.content = `${clean}${clean ? ', ' : ''}viewport-fit=contain`;
+      meta.content = stripped + (stripped ? ', ' : '') + 'viewport-fit=contain';
     }
-    let sheet = document.getElementById(tag);
+    var sheet = document.getElementById(sheetId);
     if (!sheet) {
       sheet = document.createElement('style');
-      sheet.id = tag;
+      sheet.id = sheetId;
       host.appendChild(sheet);
     }
-    sheet.textContent = css;
-  };
-  const later = () => { win.setTimeout(apply, 170); win.setTimeout(apply, 640); };
-  ['pushState', 'replaceState'].forEach((name) => {
-    const orig = history[name];
-    history[name] = function(...args) {
-      const out = orig.apply(this, args);
-      later();
-      return out;
-    };
-  });
-  win.addEventListener('popstate', later);
+    sheet.textContent = cssBody;
+  }
+  function later(){
+    w.setTimeout(apply, 170);
+    w.setTimeout(apply, 640);
+  }
+  var histMethods = ['pushState', 'replaceState'];
+  for (var i = 0; i < histMethods.length; i++) {
+    (function(name){
+      var orig = history[name];
+      history[name] = function(){
+        var out = orig.apply(this, arguments);
+        later();
+        return out;
+      };
+    })(histMethods[i]);
+  }
+  w.addEventListener('popstate', later);
   apply();
-  win.setInterval(apply, 2900);
+  w.setInterval(apply, 2900);
 })();
 ''');
   }
 
   void _applyZoomLock() {
     _controller.runJavaScript(r'''
-(() => {
-  if (window.__ccrZoomLock) return;
-  window.__ccrZoomLock = true;
-  const setMeta = () => {
-    const host = document.head || document.documentElement;
+(function(){
+  if (window.__crunPinchStop) return;
+  window.__crunPinchStop = true;
+  function setViewport(){
+    var host = document.head || document.documentElement;
     if (!host) return;
-    let vp = document.querySelector('meta[name="viewport"]');
+    var vp = document.querySelector('meta[name="viewport"]');
     if (!vp) {
       vp = document.createElement('meta');
       vp.setAttribute('name', 'viewport');
       host.appendChild(vp);
     }
     vp.setAttribute('content',
-      'width=device-width, initial-scale=1.0, maximum-scale=1.0, ' +
-      'minimum-scale=1.0, user-scalable=no, viewport-fit=contain');
-  };
-  setMeta();
-  const block = (e) => { e.preventDefault(); };
-  ['gesturestart', 'gesturechange', 'gestureend'].forEach((t) =>
-    document.addEventListener(t, block, {passive: false}));
-  document.addEventListener('touchmove', (e) => {
+      'width=device-width, initial-scale=1.0, maximum-scale=1.0, '
+      + 'minimum-scale=1.0, user-scalable=no, viewport-fit=contain');
+  }
+  setViewport();
+  function block(e){ e.preventDefault(); }
+  var gestureTypes = ['gesturestart', 'gesturechange', 'gestureend'];
+  for (var i = 0; i < gestureTypes.length; i++) {
+    document.addEventListener(gestureTypes[i], block, {passive: false});
+  }
+  document.addEventListener('touchmove', function(e){
     if (e.scale !== undefined && e.scale !== 1) e.preventDefault();
   }, {passive: false});
-  let prevTap = 0;
-  document.addEventListener('touchend', (e) => {
-    const now = Date.now();
+  var prevTap = 0;
+  document.addEventListener('touchend', function(e){
+    var now = Date.now();
     if (now - prevTap <= 300) e.preventDefault();
     prevTap = now;
   }, {passive: false});
-  ['pushState', 'replaceState'].forEach((name) => {
-    const orig = history[name];
-    history[name] = function(...args) {
-      const out = orig.apply(this, args);
-      setTimeout(setMeta, 150);
-      return out;
-    };
+  var histMethods = ['pushState', 'replaceState'];
+  for (var j = 0; j < histMethods.length; j++) {
+    (function(name){
+      var orig = history[name];
+      history[name] = function(){
+        var out = orig.apply(this, arguments);
+        setTimeout(setViewport, 150);
+        return out;
+      };
+    })(histMethods[j]);
+  }
+  window.addEventListener('popstate', function(){
+    setTimeout(setViewport, 150);
   });
-  window.addEventListener('popstate', () => setTimeout(setMeta, 150));
 })();
 ''');
   }
 
   void _applyTapPolish() {
     _controller.runJavaScript(r'''
-(() => {
-  if (window.__ccrTapPolish) return;
-  window.__ccrTapPolish = true;
-  const st = document.createElement('style');
-  st.id = 'ccr-tap-polish';
+(function(){
+  if (window.__crunTapWipe) return;
+  window.__crunTapWipe = true;
+  var st = document.createElement('style');
+  st.id = 'crun-tap-wipe';
   st.textContent =
-    '*{-webkit-tap-highlight-color:transparent!important;}' +
-    '*:not(input):not(textarea):not([contenteditable="true"]){' +
-      '-webkit-touch-callout:none!important;}';
+    '*{-webkit-tap-highlight-color:transparent!important;}'
+    + '*:not(input):not(textarea):not([contenteditable="true"]){'
+    +   '-webkit-touch-callout:none!important;}';
   (document.head || document.documentElement).appendChild(st);
 })();
 ''');
@@ -408,18 +429,21 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
 
   void _applyKeyboardLift() {
     _controller.runJavaScript(r'''
-(() => {
-  if (window.__ccrInputLift) return;
-  window.__ccrInputLift = true;
-  const isField = (n) => !!n && (
-    n.matches?.('input, textarea, select, [contenteditable="true"]')
-  );
-  const bring = () => {
-    const a = document.activeElement;
+(function(){
+  if (window.__crunFieldRise) return;
+  window.__crunFieldRise = true;
+  function isField(node){
+    if (!node) return false;
+    var m = node.matches;
+    if (typeof m !== 'function') return false;
+    return m.call(node, 'input, textarea, select, [contenteditable="true"]');
+  }
+  function bring(){
+    var a = document.activeElement;
     if (!isField(a)) return;
     a.scrollIntoView({behavior: 'auto', block: 'nearest'});
-  };
-  document.addEventListener('focusin', (ev) => {
+  }
+  document.addEventListener('focusin', function(ev){
     if (isField(ev.target)) window.setTimeout(bring, 350);
   }, true);
 })();
@@ -429,13 +453,13 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
   void _applyFocusScaleGuard() {
     if (!Platform.isIOS) return;
     _controller.runJavaScript(r'''
-(() => {
-  if (window.__ccrFocusScale) return;
-  window.__ccrFocusScale = true;
-  const st = document.createElement('style');
+(function(){
+  if (window.__crunFontFloor) return;
+  window.__crunFontFloor = true;
+  var st = document.createElement('style');
   st.textContent =
-    'input,textarea,select,[contenteditable="true"]{' +
-    'font-size:max(16px,1em)!important;}';
+    'input,textarea,select,[contenteditable="true"]{'
+    + 'font-size:max(16px,1em)!important;}';
   (document.head || document.documentElement).appendChild(st);
 })();
 ''');
@@ -443,25 +467,33 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
 
   void _applyInlinePlayback() {
     _controller.runJavaScript(r'''
-(() => {
-  if (window.__ccrInlineMedia) return;
-  window.__ccrInlineMedia = true;
-  const wake = (v) => {
+(function(){
+  if (window.__crunVideoWake) return;
+  window.__crunVideoWake = true;
+  function wake(v){
     if (!(v instanceof HTMLVideoElement)) return;
     v.setAttribute('playsinline', '');
     v.setAttribute('webkit-playsinline', '');
     v.playsInline = true;
     v.autoplay = true;
-    const p = v.play();
-    if (p?.catch) p.catch(() => {});
-  };
-  const walk = (n) => {
+    try {
+      var p = v.play();
+      if (p && p.catch) p.catch(function(){});
+    } catch(e){}
+  }
+  function walk(n){
     if (n instanceof HTMLVideoElement) wake(n);
-    n.querySelectorAll?.('video').forEach(wake);
-  };
+    if (n && n.querySelectorAll) {
+      var vids = n.querySelectorAll('video');
+      for (var i = 0; i < vids.length; i++) wake(vids[i]);
+    }
+  }
   walk(document);
-  new MutationObserver((recs) => {
-    recs.forEach((r) => r.addedNodes.forEach(walk));
+  new MutationObserver(function(recs){
+    for (var i = 0; i < recs.length; i++) {
+      var added = recs[i].addedNodes;
+      for (var j = 0; j < added.length; j++) walk(added[j]);
+    }
   }).observe(document.documentElement, {childList: true, subtree: true});
 })();
 ''');
@@ -471,8 +503,8 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _metricsDebounce?.cancel();
-    _networkSubscription?.cancel();
-    widget.push.onDestination = null;
+    _linkSub?.cancel();
+    widget.beacon.onDestination = null;
     SystemChrome.setEnabledSystemUIMode(
       SystemUiMode.manual,
       overlays: SystemUiOverlay.values,

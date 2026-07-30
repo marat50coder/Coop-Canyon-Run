@@ -1,31 +1,31 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../config/canyon_config.dart';
-import '../infra/push_relay.dart';
-import '../infra/run_vault.dart';
+import '../config/ridge_config.dart';
+import '../infra/local_coffer.dart';
+import '../infra/notif_beacon.dart';
 
 /// Push opt-in promo shown before the portal (once, then snoozed). Uses the
 /// real result of the OS dialog to decide whether to snooze.
-class PushPrompt extends StatefulWidget {
-  const PushPrompt({
+class NotifPitch extends StatefulWidget {
+  const NotifPitch({
     super.key,
-    required this.vault,
-    required this.push,
+    required this.coffer,
+    required this.beacon,
     required this.nextBuilder,
     this.onTokenReady,
   });
 
-  final RunVault vault;
-  final PushRelay push;
+  final LocalCoffer coffer;
+  final NotifBeacon beacon;
   final WidgetBuilder nextBuilder;
   final Future<void> Function(String token)? onTokenReady;
 
   @override
-  State<PushPrompt> createState() => _PushPromptState();
+  State<NotifPitch> createState() => _NotifPitchState();
 }
 
-class _PushPromptState extends State<PushPrompt> {
+class _NotifPitchState extends State<NotifPitch> {
   bool _working = false;
 
   @override
@@ -44,45 +44,45 @@ class _PushPromptState extends State<PushPrompt> {
   Future<void> _accept() async {
     if (_working) return;
     setState(() => _working = true);
-    final granted = await widget.push.askPermission();
-    final token = widget.push.token;
+    final granted = await widget.beacon.askPermission();
+    final token = widget.beacon.token;
     if (granted && token != null && token.isNotEmpty) {
       await widget.onTokenReady?.call(token);
     }
     if (!granted) await _snooze();
-    _continue();
+    _forward();
   }
 
   Future<void> _skip() async {
     if (_working) return;
     setState(() => _working = true);
     await _snooze();
-    _continue();
+    _forward();
   }
 
   Future<void> _snooze() {
     final until = DateTime.now().millisecondsSinceEpoch ~/ 1000 +
-        CanyonConfig.pushSnoozeSeconds;
-    return widget.vault.snoozePushInvite(until);
+        RidgeConfig.pushSnoozeSeconds;
+    return widget.coffer.snoozePushInvite(until);
   }
 
-  void _continue() {
+  void _forward() {
     if (!mounted) return;
-    Navigator.of(
-      context,
-    ).pushReplacement(MaterialPageRoute<void>(builder: widget.nextBuilder));
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(builder: widget.nextBuilder),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final media = MediaQuery.of(context);
     final landscape = media.orientation == Orientation.landscape;
-    final background = landscape
+    final backdrop = landscape
         ? 'assets/Horizontal_Notifications_Screen.webp'
         : 'assets/Vertical_Notifications_Screen.webp';
     // Bigger, easy-to-hit buttons. Landscape: centred horizontally with NO
     // SafeArea so the notch never shifts the horizontal centre.
-    final width = landscape
+    final btnWidth = landscape
         ? (media.size.width * 0.42).clamp(320.0, 560.0)
         : (media.size.width * 0.80).clamp(280.0, 440.0);
     final acceptH = landscape ? 66.0 : 74.0;
@@ -95,33 +95,29 @@ class _PushPromptState extends State<PushPrompt> {
       body: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          Image.asset(
-            background,
-            fit: BoxFit.cover,
-            filterQuality: FilterQuality.high,
-          ),
+          Image.asset(backdrop, fit: BoxFit.cover, filterQuality: FilterQuality.high),
           Align(
             alignment: Alignment(0, landscape ? 0.80 : 0.90),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.center,
               children: <Widget>[
-                _PromptButton(
-                  width: width,
+                _PitchButton(
+                  width: btnWidth,
                   height: acceptH,
                   fontSize: acceptFont,
                   label: 'Allow',
-                  emphasized: true,
+                  primary: true,
                   busy: _working,
                   onTap: _accept,
                 ),
                 SizedBox(height: landscape ? 12 : 16),
-                _PromptButton(
-                  width: width * 0.9,
+                _PitchButton(
+                  width: btnWidth * 0.9,
                   height: skipH,
                   fontSize: skipFont,
                   label: 'Not now',
-                  emphasized: false,
+                  primary: false,
                   busy: false,
                   onTap: _skip,
                 ),
@@ -134,13 +130,13 @@ class _PushPromptState extends State<PushPrompt> {
   }
 }
 
-class _PromptButton extends StatelessWidget {
-  const _PromptButton({
+class _PitchButton extends StatelessWidget {
+  const _PitchButton({
     required this.width,
     required this.height,
     required this.fontSize,
     required this.label,
-    required this.emphasized,
+    required this.primary,
     required this.busy,
     required this.onTap,
   });
@@ -149,7 +145,7 @@ class _PromptButton extends StatelessWidget {
   final double height;
   final double fontSize;
   final String label;
-  final bool emphasized;
+  final bool primary;
   final bool busy;
   final VoidCallback onTap;
 
@@ -163,7 +159,7 @@ class _PromptButton extends StatelessWidget {
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(radius),
           gradient: LinearGradient(
-            colors: emphasized
+            colors: primary
                 ? const <Color>[Color(0xFFFFCB47), Color(0xFFF57A2B)]
                 : const <Color>[Color(0xFFF5A03A), Color(0xFFD24628)],
             begin: Alignment.topCenter,

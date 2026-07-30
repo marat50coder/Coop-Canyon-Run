@@ -3,9 +3,15 @@ import UIKit
 import UserNotifications
 
 class SceneDelegate: FlutterSceneDelegate {
-  // MUST stay in sync with ColdTapReader._dartKey ('ccr_cold_tap') on the
-  // Dart side — the `flutter.` prefix is how SharedPreferences namespaces it.
-  static let coldTapKey = "flutter.ccr_cold_tap"
+  // MUST stay in sync with FrostTap._dartKey ('crun_launch_link') on the
+  // Dart side — the `flutter.` prefix is how SharedPreferences namespaces
+  // its keys inside NSUserDefaults.
+  static let coldTapKey = "flutter.crun_launch_link"
+
+  private static let candidateKeys = [
+    "deep_link", "target", "url", "deeplink", "link",
+  ]
+  private static let containerKeys = ["payload", "data"]
 
   override func scene(
     _ scene: UIScene,
@@ -26,31 +32,31 @@ class SceneDelegate: FlutterSceneDelegate {
     defaults.synchronize()
 
     #if DEBUG
-    NSLog("[CCR.TAP] captured cold-start notification destination")
+    NSLog("[CRUN.FROST] captured cold-start notification destination")
     #endif
   }
 
   private static func destination(
     inside payload: [AnyHashable: Any]
   ) -> String? {
-    let candidates = ["deep_link", "target", "url", "deeplink", "link"]
+    if let direct = firstNonEmpty(in: payload) { return direct }
 
-    func firstValue(in dictionary: [AnyHashable: Any]) -> String? {
-      for candidate in candidates {
-        guard let value = dictionary[candidate] as? String else { continue }
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { return trimmed }
-      }
-      return nil
-    }
-
-    if let direct = firstValue(in: payload) { return direct }
-
-    for container in ["payload", "data"] {
+    for container in containerKeys {
       if let nested = payload[container] as? [AnyHashable: Any],
-         let value = firstValue(in: nested) {
+         let value = firstNonEmpty(in: nested) {
         return value
       }
+    }
+    return nil
+  }
+
+  private static func firstNonEmpty(
+    in dictionary: [AnyHashable: Any]
+  ) -> String? {
+    for key in candidateKeys {
+      guard let value = dictionary[key] as? String else { continue }
+      let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty { return trimmed }
     }
     return nil
   }
